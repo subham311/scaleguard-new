@@ -56,11 +56,18 @@ export async function fetchShopifyData(shop) {
       fetchedAt: new Date(),
     };
   } catch (error) {
-    if (error.response?.code === 401 || error.status === 401 || error.statusCode === 401) {
-      console.error(`❌ [Shopify] Unauthorized (401) for ${shop.shopDomain}. This usually means the access token is expired or invalid.`);
-      console.error(`💡 ACTION REQUIRED: Please re-install the app on your store to refresh the authorization.`);
+    const errorMsg = String(error.message || error.response?.body?.errors || '');
+    const isTokenError = 
+      error.response?.code === 401 || 
+      error.status === 401 || 
+      error.statusCode === 401 ||
+      (error.response?.code === 403 && (errorMsg.includes('Non-expiring access tokens') || errorMsg.includes('offline tokens')));
+
+    if (isTokenError) {
+      console.error(`❌ [Shopify] Access token invalid or deprecated for ${shop.shopDomain}. Non-expiring tokens are no longer accepted by Shopify.`);
+      console.error(`💡 ACTION REQUIRED: Please open or re-authorize the app at /api/auth?shop=${shop.shopDomain} to grant an expiring token.`);
       
-      // Mark shop as needing re-auth (optional, but good for UI)
+      // Mark shop as needing re-auth
       await prisma.shop.update({
         where: { id: shop.id },
         data: { isActive: false }

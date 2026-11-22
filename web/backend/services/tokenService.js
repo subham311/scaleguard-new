@@ -64,31 +64,55 @@ export async function getValidAccessToken(shopOrDomain) {
   }
 
   // 3. Evaluate token expiration
+  // If the shop only has a legacy non-expiring offline token (no refreshToken stored),
+  // attempt to auto-migrate it via Shopify's Token Exchange (migrateToExpiringToken).
+  if (!shopRecord.refreshToken) {
+    console.log(`🔄 [TokenService] Shop ${targetDomain} has legacy non-expiring token. Attempting automatic migration to expiring token...`);
+    try {
+      const { default: shopify } = await import('../config/shopify.js');
+      const decryptedToken = decrypt(shopRecord.accessToken).trim();
+      
+      const migrationResult = await shopify.auth.migrateToExpiringToken({
+        shop: targetDomain,
+        nonExpiringOfflineAccessToken: decryptedToken,
+      });
+
+      if (migrationResult?.session?.accessToken) {
+        console.log(`✅ [TokenService] Successfully auto-migrated ${targetDomain} to expiring token.`);
+        await saveShopTokens({
+          shopDomain: targetDomain,
+          accessToken: migrationResult.session.accessToken,
+          refreshToken: migrationResult.session.refreshToken || null,
+          expiresAt: migrationResult.session.expires || null,
+          refreshTokenExpiresAt: migrationResult.session.refreshTokenExpires || null,
+          scope: migrationResult.session.scope || shopRecord.scope || '',
+        });
+        return migrationResult.session.accessToken;
+      }
+    } catch (migrationErr) {
+      console.warn(`⚠️ [TokenService] Automatic token exchange failed for ${targetDomain}:`, migrationErr.message);
+      // Non-expiring tokens are no longer accepted on the Admin API by Shopify.
+      // If Shopify rejected the exchange (invalid_subject_token), the store must re-authorize via OAuth.
+      throw new ReauthorizationRequiredError(
+        targetDomain,
+        'Non-expiring access tokens are no longer accepted by Shopify. Please re-authorize the app in Shopify Admin.'
+      );
+    }
+  }
+
   // A token is considered expiring if expiresAt is set and within 5 minutes of expiration
   const safetyMarginMs = 5 * 60 * 1000; // 5 minutes
   const now = Date.now();
   const expiresAt = shopRecord.expiresAt ? new Date(shopRecord.expiresAt).getTime() : null;
   const isExpiringSoon = expiresAt !== null && (expiresAt - now) <= safetyMarginMs;
 
-  // If token has not expired and has no refresh token requirement, return decrypted token
-  if (!isExpiringSoon && !shopRecord.refreshToken) {
-    // Legacy non-expiring offline token
-    return decrypt(shopRecord.accessToken).trim();
-  }
-
   if (!isExpiringSoon) {
-    // Token is expiring token, but still comfortably valid
+    // Token is an active expiring token and still comfortably valid
     return decrypt(shopRecord.accessToken).trim();
   }
 
   // 4. Token is expiring or expired - must refresh
   console.log(`🔄 [TokenService] Access token for ${targetDomain} is expired or expiring soon (expiresAt: ${shopRecord.expiresAt}). Initiating refresh...`);
-
-  if (!shopRecord.refreshToken) {
-    // If no refresh token exists, this was an older legacy token that may have expired or been revoked
-    console.warn(`⚠️ [TokenService] Shop ${targetDomain} has no refresh token stored. Returning current access token as fallback.`);
-    return decrypt(shopRecord.accessToken).trim();
-  }
 
   // 5. Execute refresh with concurrency guard
   const refreshPromise = (async () => {
