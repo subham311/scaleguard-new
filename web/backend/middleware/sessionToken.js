@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import prisma from '../config/database.js';
 import { decrypt } from '../utils/encryption.js';
+import { getValidAccessToken } from '../services/tokenService.js';
 
 const AUTH_DEBUG = process.env.LOG_LEVEL === 'debug' || process.env.SHOPIFY_AUTH_DEBUG === 'true';
 
@@ -78,8 +79,8 @@ async function verifySessionToken(sessionToken, shop) {
       return { valid: false, error: 'Shop not found or inactive' };
     }
 
-    // Decrypt and return access token
-    const accessToken = decrypt(shopRecord.accessToken);
+    // Decrypt and return valid access token (refreshes automatically if expired)
+    const accessToken = await getValidAccessToken(shopRecord);
 
     if (AUTH_DEBUG) {
       console.log('✅ Session token verified (format validation)');

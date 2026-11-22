@@ -19,6 +19,11 @@ model Shop {
   uninstalledAt     DateTime?
   isActive          Boolean   @default(true)
   
+  // Token Lifecycle & Expiring Offline Tokens (Shopify 2026/2027 requirement)
+  refreshToken          String?   // Encrypted rolling refresh token (90-day lifespan)
+  expiresAt             DateTime? // Access token expiry timestamp (~60 mins)
+  refreshTokenExpiresAt DateTime? // Refresh token expiry timestamp (~90 days)
+  
   // Billing
   subscription      Subscription?
   hasUsedFreeAudit  Boolean   @default(false)
@@ -48,6 +53,7 @@ model Shop {
   @@index([isActive])
   @@index([maturityLevel])
   @@index([lastAnalysisAt])
+  @@index([expiresAt])
   @@index([createdAt])
 }
 

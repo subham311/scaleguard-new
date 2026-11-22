@@ -1,11 +1,11 @@
 import shopifyApi from '../config/shopify.js';
-import { decrypt } from '../utils/encryption.js';
+import { getValidAccessToken } from './tokenService.js';
 import { handleShopifyRateLimit, getRateLimitInfo } from '../utils/shopifyApiHelper.js';
 import prisma from '../config/database.js';
 
 export async function fetchShopifyData(shop) {
   console.log(`🛍️ [Shopify] Starting Admin API fetch for ${shop.shopDomain}`);
-  const accessToken = decrypt(shop.accessToken);
+  const accessToken = await getValidAccessToken(shop);
   const session = {
     shop: shop.shopDomain,
     accessToken: accessToken,

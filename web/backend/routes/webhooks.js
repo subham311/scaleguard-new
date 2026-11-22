@@ -308,8 +308,8 @@ router.post('/charges/cancelled', async (req, res) => {
       
       // Check Shopify API for current charges to see if there's a newer pending charge
       try {
-        const { decrypt } = await import('../utils/encryption.js');
-        const accessToken = decrypt(shop.accessToken);
+        const { getValidAccessToken } = await import('../services/tokenService.js');
+        const accessToken = await getValidAccessToken(shop);
         const apiVersion = '2025-04';
         const chargesUrl = `https://${shopDomain}/admin/api/${apiVersion}/recurring_application_charges.json`;
         

@@ -4,6 +4,7 @@ import querystring from 'querystring';
 import prisma from '../config/database.js';
 import shopify from '../config/shopify.js';
 import { encrypt } from '../utils/encryption.js';
+import { saveShopTokens } from '../services/tokenService.js';
 
 const router = express.Router();
 
@@ -784,95 +785,59 @@ router.get('/callback', async (req, res) => {
       return res.status(500).json({ error: 'Failed to encrypt access token', details: encryptError.message });
     }
     
-    const shopData = {
-      shopDomain,
-      accessToken: encryptedToken,
-      scope,
-      isActive: true,
-      uninstalledAt: null,
-    };
+    const expiresIn = tokenData.expires_in ? Number(tokenData.expires_in) : null;
+    const expiresAt = expiresIn ? new Date(Date.now() + expiresIn * 1000) : null;
+    const refreshToken = tokenData.refresh_token || null;
+    const refreshExpiresIn = tokenData.refresh_token_expires_in ? Number(tokenData.refresh_token_expires_in) : (refreshToken ? 90 * 24 * 3600 : null);
+    const refreshTokenExpiresAt = refreshExpiresIn ? new Date(Date.now() + refreshExpiresIn * 1000) : null;
 
     // Database operations with error handling
     try {
-    if (existingShop) {
-      // Reinstall scenario: Update existing shop
-      // Preserve subscription status if it was ACTIVE (Shopify will maintain the charge)
-      // Only reset to PENDING if subscription was CANCELLED or doesn't exist
-      const existingSubscription = await prisma.subscription.findUnique({
-        where: { shopId: existingShop.id },
+      await saveShopTokens({
+        shopDomain,
+        accessToken,
+        refreshToken,
+        expiresAt,
+        refreshTokenExpiresAt,
+        scope,
       });
-      
-      const updateData = {
-        ...shopData,
-        // Don't reset installedAt on reinstall - preserve original installation date
-        installedAt: existingShop.installedAt,
-      };
-      
-        console.log('=== Updating Shop with New Token ===');
-        console.log('Shop ID:', existingShop.id);
-        console.log('Old token length:', existingShop.accessToken.length);
-        console.log('New encrypted token length:', encryptedToken.length);
-        console.log('New token (decrypted) preview:', accessToken.substring(0, 30) + '...');
-        
-        const updatedShop = await prisma.shop.update({
+
+      const currentShop = await prisma.shop.findUnique({
         where: { shopDomain },
-        data: updateData,
+        include: { subscription: true },
       });
-        
-        // Verify the token was actually updated by reading it back
-        const verificationShop = await prisma.shop.findUnique({
-          where: { shopDomain },
-        });
-        
-        if (verificationShop) {
-          const { decrypt: verifyDecrypt } = await import('../utils/encryption.js');
-          const verifyToken = verifyDecrypt(verificationShop.accessToken);
-          console.log('✅ Token update verified - stored token preview:', verifyToken.substring(0, 30) + '...');
-          console.log('✅ Stored token length:', verifyToken.length);
-          console.log('✅ Token matches:', verifyToken === accessToken);
-          
-          if (verifyToken !== accessToken) {
-            console.error('❌ CRITICAL: Token mismatch after update!');
-            console.error('Expected:', accessToken);
-            console.error('Stored:', verifyToken);
-          }
-        }
-      
-      // If subscription was CANCELLED or doesn't exist, create a new one
-      if (!existingSubscription || existingSubscription.status === 'CANCELLED') {
-        await prisma.subscription.upsert({
-          where: { shopId: existingShop.id },
-          create: {
-            shopId: existingShop.id,
-            plan: 'LIGHT',
-            status: 'PENDING',
-          },
-          update: {
-            // If subscription exists but was cancelled, reset to PENDING
-            status: 'PENDING',
-          },
-        });
-      } else {
-        // Subscription exists and is ACTIVE or PENDING - verify it's still valid
-        // The subscription verification logic will check Shopify API on next fetch
-        console.log('✅ Preserving existing subscription status:', existingSubscription.status);
-      }
-      
-      console.log('✅ Shop reinstalled - access token updated, subscription preserved');
-    } else {
-      // New installation: Create new shop with default PENDING subscription
-      await prisma.shop.create({
-        data: {
-          ...shopData,
-          subscription: {
+
+      if (existingShop) {
+        // Reinstall scenario: Preserve subscription status if it was ACTIVE
+        const existingSubscription = currentShop?.subscription;
+        if (!existingSubscription || existingSubscription.status === 'CANCELLED') {
+          await prisma.subscription.upsert({
+            where: { shopId: currentShop.id },
             create: {
+              shopId: currentShop.id,
               plan: 'LIGHT',
               status: 'PENDING',
             },
-          },
-        },
-      });
-      console.log('✅ New shop installed');
+            update: {
+              status: 'PENDING',
+            },
+          });
+        } else {
+          console.log('✅ Preserving existing subscription status:', existingSubscription.status);
+        }
+        console.log('✅ Shop reinstalled - tokens and lifecycle updated, subscription preserved');
+      } else {
+        // New installation: Create default PENDING subscription
+        if (currentShop && !currentShop.subscription) {
+          await prisma.subscription.create({
+            data: {
+              shopId: currentShop.id,
+              plan: 'LIGHT',
+              status: 'PENDING',
+            },
+          });
+        }
+        console.log('✅ New shop installed');
       }
     } catch (dbError) {
       // Handle database errors during shop creation/update

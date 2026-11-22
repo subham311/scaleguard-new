@@ -1,5 +1,6 @@
 import prisma from '../config/database.js';
 import { decrypt } from '../utils/encryption.js';
+import { getValidAccessToken } from '../services/tokenService.js';
 
 /**
  * Authenticates requests using either session tokens (preferred) or shop-based auth (fallback)
@@ -70,10 +71,10 @@ export async function authenticateShop(req, res, next) {
 
     console.log('✅ Shop found:', shopRecord.id);
     
-    // Decrypt access token
+    // Get valid access token (refreshes automatically if expired or expiring soon)
     try {
-      const accessToken = decrypt(shopRecord.accessToken);
-      console.log('✅ Access token decrypted successfully');
+      const accessToken = await getValidAccessToken(shopRecord);
+      console.log('✅ Access token retrieved successfully');
       console.log('Decrypted token preview (first 30 chars):', accessToken.substring(0, 30));
       console.log('Decrypted token length:', accessToken.length);
       console.log('Decrypted token starts with shpat_:', accessToken.startsWith('shpat_'));
@@ -94,10 +95,18 @@ export async function authenticateShop(req, res, next) {
       
       console.log('✅ Authentication successful');
       next();
-    } catch (decryptError) {
-      console.error('❌ Decryption error:', decryptError);
-      console.error('Decryption error stack:', decryptError.stack);
-      throw decryptError;
+    } catch (tokenError) {
+      console.error('❌ Token retrieval/refresh error:', tokenError);
+      console.error('Token error stack:', tokenError.stack);
+      if (tokenError.name === 'ReauthorizationRequiredError') {
+        const authUrl = `/api/auth?shop=${encodeURIComponent(shopRecord.shopDomain)}`;
+        return res
+          .status(401)
+          .set('X-Shopify-API-Request-Failure-Reauthorize', '1')
+          .set('X-Shopify-API-Request-Failure-Reauthorize-Url', authUrl)
+          .json({ error: 'Shop requires re-authorization', reauthorizeUrl: authUrl });
+      }
+      throw tokenError;
     }
   } catch (error) {
     console.error('❌ Authentication error:', error);

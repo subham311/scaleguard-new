@@ -2,6 +2,7 @@ import express from 'express';
 import prisma from '../config/database.js';
 import shopify from '../config/shopify.js';
 import { decrypt } from '../utils/encryption.js';
+import { getValidAccessToken } from '../services/tokenService.js';
 import { authenticateShop, requirePlan } from '../middleware/auth.js';
 
 const router = express.Router();
@@ -213,8 +214,8 @@ router.get('/subscription', authenticateShop, async (req, res) => {
     
     if (shopRecord) {
       try {
-        // Use access token from middleware (already decrypted)
-        const accessToken = req.accessToken || decrypt(shopRecord.accessToken);
+        // Use access token from middleware (already decrypted) or resolve via tokenService
+        const accessToken = req.accessToken || (await getValidAccessToken(shopRecord));
         const apiVersion = '2025-04';
         const chargesUrl = `https://${req.shop.shopDomain}/admin/api/${apiVersion}/recurring_application_charges.json`;
         

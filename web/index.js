@@ -11,6 +11,7 @@ import PrivacyWebhookHandlers from "./privacy.js";
 
 import prisma from './backend/config/database.js';
 import { encrypt } from './backend/utils/encryption.js';
+import { saveShopTokens } from './backend/services/tokenService.js';
 
 // --- Old Backend Imports ---
 import authRoutes from './backend/routes/auth.js';
@@ -63,21 +64,14 @@ app.get(
       if (session) {
         console.log(`[OAuth Sync] Session keys: ${Object.keys(session).join(', ')}`);
         if (session.accessToken) {
-          console.log(`[OAuth Sync] Access token exists. Syncing shop ${session.shop} to Prisma...`);
-          await prisma.shop.upsert({
-            where: { shopDomain: session.shop },
-            create: {
-              shopDomain: session.shop,
-              accessToken: encrypt(session.accessToken),
-              scope: session.scope || '',
-              isActive: true,
-            },
-            update: {
-              accessToken: encrypt(session.accessToken),
-              scope: session.scope || '',
-              isActive: true,
-              uninstalledAt: null,
-            }
+          console.log(`[OAuth Sync] Access token exists. Syncing shop ${session.shop} to Prisma (hasRefreshToken: ${Boolean(session.refreshToken)})...`);
+          await saveShopTokens({
+            shopDomain: session.shop,
+            accessToken: session.accessToken,
+            refreshToken: session.refreshToken || null,
+            expiresAt: session.expires || null,
+            refreshTokenExpiresAt: session.refreshTokenExpires || null,
+            scope: session.scope || '',
           });
           console.log(`✅ [OAuth Sync] Shop ${session.shop} synced to Prisma successfully.`);
           
