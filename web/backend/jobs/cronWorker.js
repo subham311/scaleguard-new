@@ -26,6 +26,20 @@ export function startCronWorker() {
     try {
       isProcessing = true;
 
+      // Clean up stale PROCESSING jobs older than 15 minutes
+      const staleThreshold = new Date(Date.now() - 15 * 60 * 1000);
+      await prisma.job.updateMany({
+        where: {
+          status: 'PROCESSING',
+          startedAt: { lt: staleThreshold },
+        },
+        data: {
+          status: 'FAILED',
+          completedAt: new Date(),
+          error: 'Job timed out or worker process was restarted.',
+        },
+      });
+
       // Find the oldest pending job
       // We use findFirst to get just one job to process at a time
       const pendingJob = await prisma.job.findFirst({

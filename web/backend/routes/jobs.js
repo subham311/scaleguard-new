@@ -75,7 +75,22 @@ router.post('/trigger-sync', authenticateShop, async (req, res) => {
       cooldownMs = 8 * 60 * 60 * 1000; // 8 hours
     }
 
-    // 1. Check for active PENDING or PROCESSING jobs
+    // 1. Auto-fail any stale jobs older than 15 minutes to prevent permanent deadlocks
+    const staleThreshold = new Date(Date.now() - 15 * 60 * 1000);
+    await prisma.job.updateMany({
+      where: {
+        shopId: shop.id,
+        status: { in: ['PENDING', 'PROCESSING'] },
+        createdAt: { lt: staleThreshold },
+      },
+      data: {
+        status: 'FAILED',
+        completedAt: new Date(),
+        error: 'Job timed out or worker process was restarted.',
+      },
+    });
+
+    // 2. Check for active PENDING or PROCESSING jobs
     const activeJob = await prisma.job.findFirst({
       where: {
         shopId: shop.id,
@@ -92,7 +107,7 @@ router.post('/trigger-sync', authenticateShop, async (req, res) => {
       });
     }
 
-    // 2. Enforce tier cooldowns based on the last completed manual sync
+    // 3. Enforce tier cooldowns based on the last completed manual sync
     const lastSync = await prisma.job.findFirst({
       where: {
         shopId: shop.id,
@@ -117,7 +132,7 @@ router.post('/trigger-sync', authenticateShop, async (req, res) => {
       }
     }
 
-    // 3. Trigger new re-analysis job
+    // 4. Trigger new re-analysis job
     const jobRecord = await prisma.job.create({
       data: {
         shopId: shop.id,
