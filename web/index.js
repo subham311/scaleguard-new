@@ -4,14 +4,18 @@ import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import express from "express";
 import serveStatic from "serve-static";
+import {
+  BotActivityDetected,
+  CookieNotFound,
+  InvalidOAuthError,
+  privacyTopics,
+} from "@shopify/shopify-api";
 
 import shopify from "./shopify.js";
 import productCreator from "./product-creator.js";
 import PrivacyWebhookHandlers from "./privacy.js";
 
 import prisma from './backend/config/database.js';
-import { encrypt } from './backend/utils/encryption.js';
-import { saveShopTokens } from './backend/services/tokenService.js';
 
 // --- Old Backend Imports ---
 import authRoutes from './backend/routes/auth.js';
@@ -55,32 +59,59 @@ const app = express();
 app.get(shopify.config.auth.path, shopify.auth.begin());
 app.get(
   shopify.config.auth.callbackPath,
-  shopify.auth.callback(),
   async (req, res, next) => {
-    // Sync session to Prisma for custom backend routes
     try {
-      const session = res.locals.shopify.session;
+      // @shopify/shopify-app-express does not pass expiring: true by default,
+      // which causes Shopify to return a non-expiring token that is rejected
+      // with 403 Forbidden during webhook registration when token expiry is enforced.
+      const callbackResponse = await shopify.api.auth.callback({
+        rawRequest: req,
+        rawResponse: res,
+        expiring: true,
+      });
+
+      const session = callbackResponse.session;
       console.log(`[OAuth Sync] Callback hit for shop: ${session?.shop}`);
       if (session) {
         console.log(`[OAuth Sync] Session keys: ${Object.keys(session).join(', ')}`);
+        await shopify.config.sessionStorage.storeSession(session);
+
+        if (!session.isOnline) {
+          try {
+            const responsesByTopic = await shopify.api.webhooks.register({ session });
+            for (const topic in responsesByTopic) {
+              if (!Object.prototype.hasOwnProperty.call(responsesByTopic, topic)) {
+                continue;
+              }
+              for (const response of responsesByTopic[topic]) {
+                if (!response.success && !privacyTopics.includes(topic)) {
+                  const result = response.result;
+                  console.error(
+                    `Failed to register ${topic} webhook for ${session.shop}:`,
+                    result?.errors ? result.errors[0]?.message : JSON.stringify(result?.data)
+                  );
+                }
+              }
+            }
+          } catch (webhookError) {
+            console.error(
+              `⚠️ [OAuth] Webhook registration warning for ${session.shop}:`,
+              webhookError.message
+            );
+          }
+        }
+
+        res.locals.shopify = {
+          ...res.locals.shopify,
+          session,
+        };
+
         if (session.accessToken) {
-          console.log(`[OAuth Sync] Access token exists. Syncing shop ${session.shop} to Prisma (hasRefreshToken: ${Boolean(session.refreshToken)})...`);
-          await saveShopTokens({
-            shopDomain: session.shop,
-            accessToken: session.accessToken,
-            refreshToken: session.refreshToken || null,
-            expiresAt: session.expires || null,
-            refreshTokenExpiresAt: session.refreshTokenExpires || null,
-            scope: session.scope || '',
-          });
-          console.log(`✅ [OAuth Sync] Shop ${session.shop} synced to Prisma successfully.`);
-          
-          // Trigger immediate data sync and audit for new installation
+          // Trigger immediate data sync and audit for new installation / re-auth
           try {
             const shopRecord = await prisma.shop.findUnique({ where: { shopDomain: session.shop } });
             if (shopRecord) {
               console.log(`🚀 Triggering immediate initial sync for ${session.shop}`);
-              // Run asynchronously without blocking the OAuth response
               processDataSync({ shopId: shopRecord.id })
                 .then(() => processAuditRun({ shopId: shopRecord.id }))
                 .catch(err => console.error(`❌ Immediate sync failed for ${session.shop}:`, err));
@@ -88,16 +119,25 @@ app.get(
           } catch (syncErr) {
             console.error(`❌ Error starting immediate sync:`, syncErr);
           }
-        } else {
-          console.warn(`⚠️ [OAuth Sync] Session missing accessToken! Cannot sync to Prisma.`);
         }
       } else {
         console.warn(`⚠️ [OAuth Sync] Session object is missing entirely!`);
       }
+
+      return next();
     } catch (error) {
-      console.error('❌ Failed to sync session to Prisma:', error);
+      console.error('❌ [OAuth] Callback failed with error:', error);
+      if (error instanceof InvalidOAuthError) {
+        return res.status(400).send(error.message);
+      }
+      if (error instanceof CookieNotFound) {
+        return shopify.auth.begin()(req, res);
+      }
+      if (error instanceof BotActivityDetected) {
+        return res.status(410).send(error.message);
+      }
+      return res.status(500).send(error.message);
     }
-    next();
   },
   shopify.redirectToShopifyOrAppRoot()
 );

@@ -92,7 +92,11 @@ async function verifySessionToken(sessionToken, shop) {
     };
   } catch (error) {
     console.error('❌ Session token verification error:', error);
-    return { valid: false, error: error.message };
+    return {
+      valid: false,
+      error: error.message,
+      reauthRequired: error?.name === 'ReauthorizationRequiredError' || error?.code === 'REAUTH_REQUIRED',
+    };
   }
 }
 
@@ -158,8 +162,8 @@ export async function authenticateSessionToken(req, res, next) {
     if (!verification.valid) {
       console.error('❌ Session token verification failed:', verification.error);
       
-      // If shop is missing from our DB, tell App Bridge to reauthorize (which will trigger our new OAuth hook!)
-      if (verification.error === 'Shop not found or inactive' && shop) {
+      // If shop is missing from our DB or requires re-auth, tell App Bridge to reauthorize
+      if ((verification.error === 'Shop not found or inactive' || verification.reauthRequired) && shop) {
         const authUrl = `/api/auth?shop=${shop}`;
         return res.status(401)
           .set('X-Shopify-API-Request-Failure-Reauthorize', '1')
