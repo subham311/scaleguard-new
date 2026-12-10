@@ -2,7 +2,7 @@ import express from 'express';
 import prisma from '../config/database.js';
 import { authenticateShop } from '../middleware/auth.js';
 import { authenticateFlexible } from '../middleware/sessionToken.js';
-import { sendSupportEmail } from '../services/emailService.js';
+import { sendSupportEmail, EmailNotConfiguredError } from '../services/emailService.js';
 
 const router = express.Router();
 const REVIEW_BYPASS_SHOPS = new Set(['daf2cb-2.myshopify.com']);
@@ -2309,7 +2309,12 @@ router.post('/support', authenticateFlexible, async (req, res) => {
     });
   } catch (error) {
     console.error('Support route error:', error);
-    res.status(500).json({ error: 'Failed to submit support inquiry.' });
+    if (error instanceof EmailNotConfiguredError || error?.code === 'EMAIL_NOT_CONFIGURED') {
+      return res.status(503).json({
+        error: 'Support email delivery is currently unavailable. Please email scaleguard.app@gmail.com directly while we finalize mail configuration.',
+      });
+    }
+    res.status(500).json({ error: 'Failed to submit support inquiry. Please try again or email scaleguard.app@gmail.com directly.' });
   }
 });
 

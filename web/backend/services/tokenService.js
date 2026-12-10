@@ -91,6 +91,16 @@ export async function getValidAccessToken(shopOrDomain) {
       }
     } catch (migrationErr) {
       console.warn(`⚠️ [TokenService] Automatic token exchange failed for ${targetDomain}:`, migrationErr.message);
+      const statusCode = migrationErr?.response?.code || migrationErr?.statusCode;
+      const errBody = JSON.stringify(migrationErr?.response?.body || '');
+      if (statusCode === 400 || statusCode === 401 || statusCode === 403 || errBody.includes('invalid_subject_token')) {
+        await prisma.$executeRaw`
+          UPDATE "Shop"
+          SET "isActive" = false,
+              "updatedAt" = NOW()
+          WHERE "shopDomain" = ${targetDomain};
+        `.catch(() => {});
+      }
       // Non-expiring tokens are no longer accepted on the Admin API by Shopify.
       // If Shopify rejected the exchange (invalid_subject_token), the store must re-authorize via OAuth.
       throw new ReauthorizationRequiredError(
